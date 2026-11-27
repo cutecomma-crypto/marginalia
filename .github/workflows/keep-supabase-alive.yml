@@ -1,0 +1,21 @@
+name: Keep Supabase project alive
+
+# Supabase 免費方案連續 7 天沒有任何 API 請求就會自動暫停專案，
+# 這支排程定期對資料庫發一個最輕量的查詢請求，避免被判定為「沒在使用」。
+# anon key 本來就是設計成可公開的值（RLS 才是真正的安全邊界，見 supabase/schema.sql），
+# 寫死在這裡沒有安全疑慮。
+
+on:
+  schedule:
+    - cron: '0 3 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase REST endpoint
+        run: |
+          curl -sf "https://xzclhjuihgcliuoqanss.supabase.co/rest/v1/books?select=id&limit=1" \
+            -H "apikey: sb_publishable_LE9VDayds7jMx3_V0FQ79g_aqaiXQ7s" \
+            -H "Authorization: Bearer sb_publishable_LE9VDayds7jMx3_V0FQ79g_aqaiXQ7s"
