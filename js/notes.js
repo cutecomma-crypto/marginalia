@@ -95,6 +95,16 @@ export async function renderPersonalNotes(container, bookId, { editingId = null,
   }
   const batchState = container._noteBatchState;
 
+  // 新心得草稿：刪除／編輯／合併其他筆記都會呼叫這個函式重新整個重繪，連帶
+  // 把「新增筆記」輸入框整個換成全新的空白 <textarea>——這跟使用者「正在
+  // 寫新心得、順手刪掉一則舊筆記」這個動作完全無關，卻會把他還沒送出的
+  // 內容一起清掉（實測抓到的真實資料遺失案例）。草稿存在 container 本身
+  // 上才能跨這些重繪存活，只有真的送出成功才清空，道理跟上面
+  // _noteBatchState 一樣。
+  if (container._noteDraftText === undefined) {
+    container._noteDraftText = '';
+  }
+
   const [notes, reflections, motivations] = await Promise.all([
     getNotesForBook(bookId),
     getLegacyReflectionsForBook(bookId),
@@ -152,11 +162,13 @@ export async function renderPersonalNotes(container, bookId, { editingId = null,
 
   const form = container.querySelector('#note-form');
   const textarea = form.elements.text;
+  textarea.value = container._noteDraftText;
 
   // 未儲存內容離開防護（Unsaved Changes Guard）：打了字卻還沒按「儲存」就想
   // 關分頁／重新整理／換網址，跳出瀏覽器原生的離開提醒。
-  let isDirty = false;
+  let isDirty = textarea.value.trim() !== '';
   textarea.addEventListener('input', () => {
+    container._noteDraftText = textarea.value;
     isDirty = textarea.value.trim() !== '';
   });
   container._unsavedGuardDestroy = guardUnsavedChanges(() => isDirty);
@@ -172,6 +184,7 @@ export async function renderPersonalNotes(container, bookId, { editingId = null,
     try {
       await DB.add('notes', { bookId, text });
       isDirty = false;
+      container._noteDraftText = '';
       await renderPersonalNotes(container, bookId, { onQuoteAdded });
     } catch (error) {
       // 不包 try/catch 的話，DB.add() 丟出的例外只會變成主控台看不見的
