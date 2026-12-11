@@ -63,5 +63,18 @@
 <script src="js/vendor/d3.min.js"></script>
 <script type="module" src="js/app.js"></script>
 <script type="module" src="js/bootstrap-extensions.js"></script>
+<script>
+// 註冊 Service Worker（見 sw.js 開頭說明）：離線時讓網站本身（而不只是資料）
+// 也能打開。用相對路徑註冊，scope 會自動對齊目前這個頁面所在的資料夾
+// （本機測試是網站根目錄，部署到 GitHub Pages 則是 /marginalia/），不用
+// 寫死絕對路徑。瀏覽器不支援（或非安全來源）時整段跳過，不影響其他功能。
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch((error) => {
+      console.error('[Marginalia] Service Worker 註冊失敗：', error);
+    });
+  });
+}
+</script>
 </body>
 </html>

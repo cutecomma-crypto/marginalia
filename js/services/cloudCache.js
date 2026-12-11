@@ -8,18 +8,26 @@
 // 這次背景刷新發現資料真的變了，會發一個全站事件，畫面可以自己決定要不要
 // 跳個 Toast 提示使用者「有新資料」。
 //
-// 快取只收「重新整理當下最需要秒開」的兩個 store：books（書籍列表首頁）、
-// wishlist（願望清單抽屜）——其餘 store（quotes/outputs/notes……）都是先進到
-// 書籍詳情頁才會用到，沒有「一開網頁就要等」的痛點，之後真的需要再照同樣的
-// 模式把 store 名字加進 CACHED_STORES 就好，不用改動這個檔案的其他邏輯。
+// 原本只收「重新整理當下最需要秒開」的兩個 store：books（書籍列表首頁）、
+// wishlist（願望清單抽屜），其餘 store 先進到書籍詳情頁才會用到，沒有「一開
+// 網頁就要等」的痛點。「離線模式」上線後，這份鏡像多了第二個用途——網路斷線
+// 時 getById／getByIndex 的最後防線（見 cloudDb.js），這個用途需要全部 store
+// 都有鏡像，不能只有 books／wishlist 兩個，所以改成跟 localDb.js 的
+// STORE_NAMES 完全一致（兩邊本來就該是同一份表清單）。
 //
 // 用獨立的 IndexedDB 資料庫（不是塞進 localDb.js 既有的 store），是刻意避免
 // 「登出後的本機模式」跟「登入時的雲端鏡像」混在同一份資料裡——本機模式的
 // books store 代表的是使用者自己刻意選擇的本機資料，絕對不能被雲端快取覆蓋
 // 或混淆，兩者的生命週期、清除時機都完全不同，分開兩個資料庫最乾淨。
+import { LocalDB } from '../localDb.js';
+
 const CACHE_DB_NAME = 'MarginaliaCloudCache';
-const CACHE_DB_VERSION = 1;
-const CACHED_STORES = ['books', 'wishlist'];
+// 版本從 1 升到 2：既有使用者瀏覽器裡已經建立過這個 IndexedDB 資料庫（當時
+// 只有 books／wishlist 兩個 store），版本號不往上加，onupgradeneeded 就不會
+// 觸發，新增的幾個 store 永遠不會被建立——版本號是觸發「補建缺少的 store」
+// 這段既有邏輯（見下面 onupgradeneeded 的 contains() 判斷）的唯一方式。
+const CACHE_DB_VERSION = 2;
+const CACHED_STORES = LocalDB.STORE_NAMES;
 const META_STORE = '_meta';
 
 let dbPromise = null;
@@ -108,10 +116,17 @@ export async function writeCache(storeName, records) {
 // 新增／更新／刪除單筆記錄時，直接把同一筆變動「順手」套進快取，不用整個 store
 // 重抓一次——這是為了讓使用者自己剛做的操作（加一本書、刪一筆願望清單）立刻
 // 反映在快取裡，下一次重新整理不會出現「快取還沒更新、短暫看不到剛新增的東西」
-// 這種落差。沒有快取過的 store 直接跳過（表示還沒發生過第一次真正的讀取，
-// 沒有基礎可以「順手更新」，等下一次 getAll() 走正常流程建立快取即可）。
+// 這種落差。
+//
+// 原本這裡還會檢查「這個 store 有沒有被 getAll() 完整快取過至少一次」，沒有
+// 的話直接跳過——這個限制只對 books／wishlist 的 SWR 秒開機制有意義（見上面
+// hasCached() 的說明：要分辨「真的查過、剛好是空的」跟「根本沒查過」）。「離線
+// 模式」上線後，這兩個函式多了另一個用途——不管哪個 store，只要成功讀寫過
+// 一筆就順手記起來，給網路斷線時當最後防線用（見 cloudDb.js）——這個用途
+// 不需要、也不應該被「有沒有整批快取過」卡住，所以拿掉這道限制，只保留
+// isCacheable() 判斷「這個 store 本來就不收錄快取」的情況。
 export async function patchCacheRecord(storeName, record) {
-  if (!isCacheable(storeName) || !(await hasCached(storeName))) return;
+  if (!isCacheable(storeName)) return;
   const db = await openCacheDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
@@ -121,8 +136,25 @@ export async function patchCacheRecord(storeName, record) {
   });
 }
 
+// 跟 patchCacheRecord 的差別：只合併傳進來的這幾個欄位，不是整筆覆蓋——
+// getBookCovers() 只拿得到 { id, coverImage } 兩個欄位，如果直接 put()，
+// 這本書原本快取好的書名／作者……其他欄位會被整筆砍光，所以這裡先讀出舊的
+// 快取記錄、淺層合併後再寫回去；完全沒快取過這筆的話，至少把這幾個欄位存起來
+// 總比什麼都沒有好。
+export async function mergeCacheRecord(storeName, partialRecord) {
+  if (!isCacheable(storeName)) return;
+  const db = await openCacheDB();
+  const existing = await new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const request = tx.objectStore(storeName).get(partialRecord.id);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  return patchCacheRecord(storeName, { ...existing, ...partialRecord });
+}
+
 export async function removeCacheRecord(storeName, id) {
-  if (!isCacheable(storeName) || !(await hasCached(storeName))) return;
+  if (!isCacheable(storeName)) return;
   const db = await openCacheDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
@@ -133,7 +165,7 @@ export async function removeCacheRecord(storeName, id) {
 }
 
 export async function removeCacheRecordsWhere(storeName, predicate) {
-  if (!isCacheable(storeName) || !(await hasCached(storeName))) return;
+  if (!isCacheable(storeName)) return;
   const all = await readCache(storeName);
   const remaining = all.filter((record) => !predicate(record));
   if (remaining.length !== all.length) await writeCache(storeName, remaining);

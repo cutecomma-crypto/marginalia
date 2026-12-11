@@ -24,7 +24,19 @@ export function getSupabaseClient() {
   if (!isSupabaseConfigured()) return Promise.resolve(null);
   if (!clientPromise) {
     clientPromise = import(`https://esm.sh/@supabase/supabase-js@${SUPABASE_SDK_VERSION}`)
-      .then(({ createClient }) => createClient(SUPABASE_URL, SUPABASE_ANON_KEY));
+      .then(({ createClient }) => createClient(SUPABASE_URL, SUPABASE_ANON_KEY))
+      // 「離線模式」上線後才發現的既有問題：第一次呼叫剛好發生在離線狀態
+      // （例如使用者整頁重新整理時手機剛好斷線），這個動態 import 會失敗、
+      // clientPromise 卻已經被賦值成那個「永遠卡在 rejected 狀態」的 Promise
+      // ——因為上面 if (!clientPromise) 只在第一次呼叫時才會真的建立，往後
+      // 同一頁面生命週期內所有呼叫都會沿用同一個、永遠失敗的 Promise，就算
+      // 使用者後來恢復網路連線也一樣，要整頁重新整理才能重新嘗試一次。這裡
+      // 失敗時把 clientPromise 清掉，下一次呼叫會重新嘗試載入，不會被第一次
+      // 的失敗永久卡死。
+      .catch((error) => {
+        clientPromise = null;
+        throw error;
+      });
   }
   return clientPromise;
 }
